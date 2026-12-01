@@ -10,14 +10,27 @@ import "core:time"
 import nvg "nanovg"
 
 // The dashboard (no active tab), like Paper's home: All files (every .pen on this Mac,
-// files_index.odin, sorted as the user chose) and Recents (the files opened in the app,
-// last opened first). A click selects a card, a double click or Enter opens it; the
-// right-click menu and the Delete key act on it. Previews are drawn in the background, one
-// at a time, for the cards in view (thumb_ensure).
+// files_index.odin, sorted as the user chose), Recents (the files opened in the app, last
+// opened first), Projects (the same files by git repository, projects.odin: the list, then
+// one project's files) and Cloud (dashboard_cloud.odin). A click selects a card, a double
+// click or Enter opens it; the right-click menu and the Delete key act on it. Previews are
+// drawn in the background, one at a time, for the cards in view (thumb_ensure).
+
+Dash_View :: enum {
+	All,
+	Recents,
+	Projects,
+	Cloud,
+}
+
+DASH_VIEW_NAMES := [Dash_View]string{.All = "All files", .Recents = "Recents", .Projects = "Projects", .Cloud = "Cloud"}
+DASH_VIEW_KEYS := [Dash_View]string{.All = "all", .Recents = "recents", .Projects = "projects", .Cloud = "cloud"}
 
 dash: struct {
-	recents:     bool, // the Recents view instead of All files
-	cloud:       bool, // the Cloud view (dashboard_cloud.odin)
+	view:        Dash_View,
+	project:     string, // Projects: the open project (its root), "" for the list
+	project_scroll: f32, // the list's, kept while a project is open
+	menu_project: string, // the project the context menu is for
 	search:      string,
 	scroll:      f32,
 	selected:    string, // path of the selected card
@@ -36,7 +49,7 @@ DASH_CARD_MENU := [?]string{"Open", "Reveal in Finder", "Duplicate", "Copy to cl
 // The Dashboard opens on Recents (Kirill 2026-11-06).
 @(init)
 dash_init :: proc "contextless" () {
-	dash.recents = true
+	dash.view = .Recents
 }
 
 DASH_SORT_NAMES := [4]string{"Last modified", "Last opened", "Name", "Created"} // in Dash_Sort's order
@@ -55,53 +68,75 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 	files_poll()
 	fill_rect(vg, {0, TAB_H, app.screen.x, app.screen.y - TAB_H}, PANEL_BG)
 
-	// one header (app-ui.pen, "Dashboard · All files"): All files | Recents, search and sort
-	// on the left; New file, Connect agents, Settings and the account on the right
+	// one header (app-ui.pen, "Dashboard · All files"): All files | Recents | Projects | Cloud,
+	// search and sort on the left; New file, Connect agents, Settings and the account on the
+	// right
 	M :: f32(32)
 	ty := TAB_H + 18
-	seg := Rect{M, ty, 0, 30}
-	names := [3]string{"All files", "Recents", "Cloud"}
-	widths: [3]f32
-	for name, i in names do widths[i] = text_width(vg, name, 12) + 40
-	seg.w = widths[0] + widths[1] + widths[2] + 6
+	seg := Rect{M, ty, 6, 30}
+	widths: [Dash_View]f32
+	for name, v in DASH_VIEW_NAMES {
+		widths[v] = text_width(vg, name, 12) + 40
+		seg.w += widths[v]
+	}
 	fill_rect(vg, seg, FIELD_BG, 8)
 	sx := seg.x + 3
-	for name, i in names {
-		t := Rect{sx, seg.y + 3, widths[i], seg.h - 6}
-		active := dash.cloud if i == 2 else !dash.cloud && dash.recents == (i == 1)
+	for name, v in DASH_VIEW_NAMES {
+		t := Rect{sx, seg.y + 3, widths[v], seg.h - 6}
+		active := dash.view == v
 		if active do fill_rect(vg, t, ACTIVE_BG, 6)
 		else if hovered(t) do fill_rect(vg, t, HOVER_BG, 6)
 		color := TEXT_FG if active else TEXT_DIM
-		switch i {
-		case 0: draw_icon(vg, .Grid, t.x + 15, t.y + t.h / 2, color, 13)
-		case 1: draw_icon(vg, .Clock, t.x + 15, t.y + t.h / 2, color, 13)
-		case 2: draw_lucide(vg, "cloud", t.x + 15, t.y + t.h / 2, 13, color, 1.6)
+		switch v {
+		case .All: draw_icon(vg, .Grid, t.x + 15, t.y + t.h / 2, color, 13)
+		case .Recents: draw_icon(vg, .Clock, t.x + 15, t.y + t.h / 2, color, 13)
+		case .Projects: draw_lucide(vg, "folder-git-2", t.x + 15, t.y + t.h / 2, 13, color, 1.6)
+		case .Cloud: draw_lucide(vg, "cloud", t.x + 15, t.y + t.h / 2, 13, color, 1.6)
 		}
 		label(vg, t.x + 28, t.y + t.h / 2, name, color, 12)
-		if clicked(t) && !active {
-			dash.cloud = i == 2
-			if i < 2 do dash.recents = i == 1
-			dash.scroll = 0
+		if clicked(t) {
+			if !active {
+				dash.view = v
+				dash.scroll = 0
+			} else if v == .Projects {
+				dash_show_project("") // from a project back to the list
+			}
 		}
-		sx += widths[i]
+		sx += widths[v]
 	}
+	// Projects: the repositories of the listed files, and the one that is open
+	projects: []Project
+	open: ^Project
+	if dash.view == .Projects {
+		projects = projects_list(files_list(false))
+		for &p in projects do if p.root == dash.project do open = &p
+		if open == nil do dash_show_project("") // its last file is gone, or hidden
+	}
+	rx := app.screen.x - M
+	av := Rect{rx - 28, ty + 1, 28, 28}
+	gear := Rect{av.x - 8 - 28, ty + 1, 28, 28}
+	newf := Rect{gear.x - 12 - 92, ty + 1, 92, 28}
+	conn := Rect{newf.x - 8 - 124, ty + 1, 124, 28}
+	sorted := dash.view == .All || dash.view == .Projects
 	x := seg.x + seg.w + 12
-	field(vg, 0, "dash.search", "", {x, ty + 1, 240, 28}, dash.search, placeholder = "Find files", icon = .Search)
+	// in a narrow window the search gives way first, then the sort is left out, before
+	// either runs under the buttons
+	sw := clamp(conn.x - 12 - x - (162 if sorted else 0), 120, 240)
+	if x + sw + 12 + 150 > conn.x - 12 do sorted = false
+	field(vg, 0, "dash.search", "", {x, ty + 1, sw, 28}, dash.search, placeholder = "Find projects" if dash.view == .Projects && open == nil else "Find files", icon = .Search)
 	if field_is_focused(0, "dash.search") {
-		if strings.to_string(ui.buf) != dash.search do dash.scroll = 0
+		if strings.to_string(ui.buf) != dash.search do dash.scroll, dash.project_scroll = 0, 0
 		set_string(&dash.search, strings.to_string(ui.buf))
 	}
-	x += 252
-	if !dash.recents && !dash.cloud {
+	x += sw + 12
+	if sorted {
 		if pick, ok := dropdown_menu(vg, "dash.sort", {x, ty + 1, 150, 28}, DASH_SORT_NAMES[:], int(settings.dash_sort)); ok && Dash_Sort(pick) != settings.dash_sort {
 			settings.dash_sort = Dash_Sort(pick)
 			settings_save()
-			dash.scroll = 0
+			dash.scroll, dash.project_scroll = 0, 0
 		}
 	}
-	rx := app.screen.x - M
 	// the account: its initial when signed in to the cloud
-	av := Rect{rx - 28, ty + 1, 28, 28}
 	if cloud_signed_in() {
 		who := cloud_text(&cloud.name)
 		if who == "" do who = cloud_text(&cloud.email)
@@ -115,17 +150,16 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 		if hovered(av) do tooltip_request("Not signed in", av)
 	}
 	if clicked(av) do settings_open = true
-	gear := Rect{av.x - 8 - 28, ty + 1, 28, 28}
 	if icon_button(vg, gear, .Gear, tip = "Settings  ⌘,") do settings_open = true
-	newf := Rect{gear.x - 12 - 92, ty + 1, 92, 28}
-	if button(vg, newf, "New file", primary = true) do new_document()
-	conn := Rect{newf.x - 8 - 124, ty + 1, 124, 28}
+	// in a project a new file goes where the project keeps its designs
+	if button(vg, newf, "New file", primary = true) do new_document(project_new_dir(open) if open != nil else "")
 	if button(vg, conn, "Connect agents") do onboarding_start(1)
 	x0 := M
 	ty += 4
+	top := ty + 40
 
-	if dash.cloud {
-		draw_dashboard_cloud(vg, {0, ty + 40, app.screen.x, app.screen.y - ty - 40 - 36}, x0, dash.search)
+	if dash.view == .Cloud {
+		draw_dashboard_cloud(vg, {0, top, app.screen.x, app.screen.y - top - 36}, x0, dash.search)
 		return
 	}
 
@@ -145,14 +179,40 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 		if clicked(r) do files_unhide_all()
 	}
 
-	// the list
-	items := files_list(dash.recents)
+	if dash.view == .Projects && open == nil {
+		draw_dashboard_projects(vg, {0, top, app.screen.x, app.screen.y - top - 36}, x0, projects, dash.search)
+		return
+	}
+
+	// the list: every file, the recent ones, or the open project's under a line with its
+	// name, where it is and on which branch
+	items := files_list(dash.view == .Recents)
+	if open != nil {
+		items = open.files[:]
+		back := Rect{x0 - 6, top + 2, 28, 28}
+		if hovered(back) {
+			fill_rect(vg, back, HOVER_BG, 7)
+			tooltip_request("All projects", back)
+		}
+		draw_lucide(vg, "chevron-left", back.x + 14, back.y + 14, 16, TEXT_FG if hovered(back) else TEXT_DIM, 1.8)
+		if clicked(back) do dash_show_project("")
+		nx := back.x + back.w + 6
+		label(vg, nx, top + 16, open.name, TEXT_FG, 14)
+		nx += text_width(vg, open.name, 14) + 12
+		place := fmt.tprintf("%s · %d checkouts", short_dir(open.root), len(open.checkouts))
+		if len(open.checkouts) == 1 do place = fmt.tprintf("%s · %s", short_dir(open.checkouts[0].root), open.checkouts[0].branch)
+		nvg.Save(vg)
+		nvg.IntersectScissor(vg, nx, top, app.screen.x - x0 - nx, 32) // a long path ends at the margin
+		label(vg, nx, top + 16, place, TEXT_DIM, 12)
+		nvg.Restore(vg)
+		top += 40
+	}
 	if needle := strings.to_lower(strings.trim_space(dash.search), context.temp_allocator); needle != "" {
 		kept := make([dynamic]File_Item, 0, len(items), context.temp_allocator)
 		for it in items do if strings.contains(strings.to_lower(fs_base(it.path), context.temp_allocator), needle) do append(&kept, it)
 		items = kept[:]
 	}
-	area := Rect{0, ty + 40, app.screen.x, app.screen.y - ty - 40 - 36}
+	area := Rect{0, top, app.screen.x, app.screen.y - top - 36}
 	gap: f32 = 24
 	ch: f32 = 236
 	cols := max(int((app.screen.x - 2 * x0 + gap) / (280 + gap)), 1)
@@ -170,7 +230,7 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 		col, row := i % cols, i / cols
 		card := Rect{x0 + f32(col) * (cw + gap), y0 + f32(row) * (ch + gap), cw, ch}
 		if card.y > area.y + area.h || card.y + card.h < area.y do continue
-		draw_card(vg, card, e)
+		draw_card(vg, card, e, project_place(open, e.path) if open != nil else short_dir(fs_dir(e.path)))
 		if clicked(card) {
 			double := dash.click_path == e.path && time.duration_seconds(time.diff(dash.click_time, now)) < 0.45
 			set_string(&dash.selected, e.path)
@@ -190,7 +250,7 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 	if len(items) == 0 {
 		msg := "No files yet. Create one with + New file."
 		if dash.search != "" do msg = "No file names match."
-		else if dash.recents do msg = "The files you open show here. All files lists every .pen on this Mac."
+		else if dash.view == .Recents do msg = "The files you open show here. All files lists every .pen on this Mac."
 		else if files.running do msg = "Looking for .pen files…"
 		label(vg, x0, area.y + 28, msg, TEXT_DIM, 13)
 	}
@@ -228,7 +288,7 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 }
 
 @(private = "file")
-draw_card :: proc(vg: ^nvg.Context, card: Rect, e: File_Item) {
+draw_card :: proc(vg: ^nvg.Context, card: Rect, e: File_Item, place: string) {
 	hover := hovered(card)
 	selected := dash.selected == e.path
 	fill_rect(vg, card, {0.145, 0.145, 0.145, 1}, 10)
@@ -242,13 +302,19 @@ draw_card :: proc(vg: ^nvg.Context, card: Rect, e: File_Item) {
 	if !renaming do label(vg, card.x + 14, card.y + 20, engine.file_title(e.path), TEXT_FG, 13)
 	when_text: string
 	switch {
-	case dash.recents || settings.dash_sort == .Opened && e.opened > 0: when_text = fmt.tprintf("Opened %s", ago(e.opened))
+	case dash.view == .Recents || settings.dash_sort == .Opened && e.opened > 0: when_text = fmt.tprintf("Opened %s", ago(e.opened))
 	case settings.dash_sort == .Created: when_text = fmt.tprintf("Created %s", ago(e.created))
 	case: when_text = fmt.tprintf("Edited %s", ago(e.modified))
 	}
-	label(vg, card.x + 14, card.y + 40, fmt.tprintf("%s · %s", when_text, short_dir(fs_dir(e.path))), TEXT_DIM, 11)
+	label(vg, card.x + 14, card.y + 40, fmt.tprintf("%s · %s", when_text, place) if place != "" else when_text, TEXT_DIM, 11)
 	nvg.Restore(vg)
-	thumb := Rect{card.x + 10, card.y + 56, card.w - 20, card.h - 66}
+	dash_thumb(vg, {card.x + 10, card.y + 56, card.w - 20, card.h - 66}, e, true)
+	if working, color := agent_working_on(e.path); working do agent_card_glow(vg, card, color, agent_working_name(e.path))
+}
+
+// A file's preview inside `thumb`, asked for when there is none or the file changed since.
+// `text` says why there is none (left out where there is no room for it).
+dash_thumb :: proc(vg: ^nvg.Context, thumb: Rect, e: File_Item, text: bool) {
 	fill_rect(vg, thumb, {0.2, 0.2, 0.2, 1}, 6)
 	thumb_ensure(e.path, e.modified)
 	if img := thumb_image(e.path); img > 0 {
@@ -262,10 +328,9 @@ draw_card :: proc(vg: ^nvg.Context, card: Rect, e: File_Item) {
 			nvg.FillPaint(vg, nvg.ImagePattern(dx, dy, dw, dh, 0, img, 1))
 			nvg.Fill(vg)
 		}
-	} else {
+	} else if text {
 		label(vg, thumb.x + thumb.w / 2, thumb.y + thumb.h / 2, "Drawing a preview…" if thumb_pending(e.path) else ("Empty file" if e.path in thumb_empty else "No preview"), TEXT_DIM, 12, false, .CENTER)
 	}
-	if working, color := agent_working_on(e.path); working do agent_card_glow(vg, card, color, agent_working_name(e.path))
 }
 
 // "~/OpenBot/Shared" for a folder under the home folder.

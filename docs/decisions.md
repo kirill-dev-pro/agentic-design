@@ -2398,3 +2398,45 @@ which files an agent was working on.
 **Consequences.** tests/agent/input.py drops a picture; tests/update/e2e.py checks the
 button (its fake newer version is now the next patch); tests/dashboard/files.py selects All
 files. The input API takes `drop` for tests.
+
+## 94. Projects: the dashboard groups files by git repository
+
+**Problem** (Kirill, 2026-12-01). All files is one wall of every `.pen` on the Mac (#82):
+the designs of one product sit between those of another and the copies in agents'
+workspaces. A project page with three tabs was considered (the designs, a reader for the
+repository's documents, a log of agents' decisions after evilmartians/martian-explainer) and
+cut to the designs: one app for everything is too much, and the other two are likely to be
+programs of their own.
+
+**Decision.**
+
+- A project is a git repository. The Dashboard gets a Projects view between Recents and
+  Cloud: a card per repository that holds `.pen` files (its name, the number of files, when
+  the newest was edited, where it is, previews of up to four files), in the order of the
+  Sort menu. A click opens the project: its files as the same cards with the same menus,
+  under a line with the name, the folder and the branch. There the cards show the folder
+  inside the repository instead of the full path.
+- Nothing is set up or stored. A file's repository is the first `.git` above it
+  (`src/projects.odin`), found by reading the folders: git is never run (on a Mac without
+  the developer tools `/usr/bin/git` opens an install dialog). The branch comes from HEAD; a
+  detached HEAD shows a short commit id. Both are read again with each scan of the files.
+- A linked worktree (its `.git` is a file that points into the repository's `worktrees/`)
+  is a checkout of its repository's project, not a project. Its files show in that project,
+  and when a project shows files of more than one checkout, each card names its branch. A
+  submodule is a project of its own, and so is every separate clone, even of one remote.
+- The walk up ends below the home folder and the indexed folder, so a home folder kept in
+  git does not make one project of every file. Files outside a repository are in no
+  project; All files and Recents list them as before.
+- New file with a project open creates the file in the folder of the project that holds
+  most of its designs. The Dashboard's agent is told the same folder for a new design.
+- Right-click on a project: Open, Reveal in Finder, Hide project (its checkouts join the
+  hidden folders of #82).
+- In a window too narrow for the header the search field shrinks, then the Sort menu is
+  left out, before either runs under the buttons on the right.
+
+**Consequences.** The socket's `dashboard` method lists `projects` (root, name, checkouts
+with their branches, where a new file goes) and takes `"view": "projects"` with `"project"`.
+tests/dashboard/projects.py builds repositories, a worktree and a detached HEAD in a
+fixture folder. Clones of one repository in agents' workspaces are separate projects with
+the same name, told apart by their folder, until hidden. A file's state in git (not
+committed, changed) is not shown.

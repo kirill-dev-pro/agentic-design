@@ -188,6 +188,7 @@ files_poll :: proc() {
 	for it in files.items do delete(it.path)
 	delete(files.items)
 	files.items = found
+	repos_forget() // branches and repositories are looked at again with each scan
 }
 
 // The files to show: the scan, plus recents it does not have (outside the home folder, or
@@ -280,8 +281,10 @@ files_trash :: proc(path: string) -> (ok: bool, msg: string) {
 
 // {"action": "status" | "refresh" | "sort" | "view" | "select" | "remove" | "hide" |
 // "unhide" | "trash", "path", "sort": "modified" | "opened" | "name" | "created",
-// "view": "all" | "recents"}: the dashboard's list as shown, the last scan and the previews
-// waiting. "trash" asks for the confirmation, as the Delete key does.
+// "view": "all" | "recents" | "projects" | "cloud", "project": a project's root (with the
+// projects view: the project to open, "" or left out for the list)}: the dashboard's list as
+// shown, the projects, the last scan and the previews waiting. "trash" asks for the
+// confirmation, as the Delete key does.
 api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
 	action := string(params["action"].(json.String) or_else "status")
 	path := string(params["path"].(json.String) or_else "")
@@ -297,7 +300,15 @@ api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
 		}
 		if !found do return "sort: modified, opened, name or created"
 		settings_save()
-	case "view": dash.recents = string(params["view"].(json.String) or_else "all") == "recents"
+	case "view":
+		key := string(params["view"].(json.String) or_else "all")
+		found := false
+		for v in Dash_View do if DASH_VIEW_KEYS[v] == key {
+			dash.view = v
+			found = true
+		}
+		if !found do return "view: all, recents, projects or cloud"
+		if dash.view == .Projects do dash_show_project(string(params["project"].(json.String) or_else ""))
 	case "select":
 		delete(dash.selected)
 		dash.selected = strings.clone(path)
@@ -311,8 +322,22 @@ api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
 		return "action: status, refresh, sort, view, select, remove, hide, unhide or trash"
 	}
 	files_poll()
-	items := files_list(dash.recents)
-	fmt.sbprintf(b, `{{"scanning":%v,"scanMs":%d,"scanDirs":%d,"spotlight":%d,"sort":"%s","view":"%s","selected":%s,"dialog":%v,"previewsWaiting":%d,"lastTrashed":%s,"hidden":%s,"items":[`, sync.atomic_load(&files.running), files.scan_ms, files.scan_dirs, files.spotlight, DASH_SORT_KEYS[settings.dash_sort], "recents" if dash.recents else "all", json_quote(dash.selected), ui.dialog.open, len(thumb_queue), json_quote(files.last_trashed), json_string_array(settings.dash_hidden[:]))
+	items := files_list(dash.view == .Recents)
+	projects := projects_list(files_list(false))
+	shown := ""
+	if dash.view == .Projects {
+		for p in projects do if p.root == dash.project {
+			items = p.files[:]
+			shown = p.root
+		}
+	}
+	fmt.sbprintf(b, `{{"scanning":%v,"scanMs":%d,"scanDirs":%d,"spotlight":%d,"sort":"%s","view":"%s","project":%s,"selected":%s,"dialog":%v,"previewsWaiting":%d,"lastTrashed":%s,"hidden":%s,"projects":[`, sync.atomic_load(&files.running), files.scan_ms, files.scan_dirs, files.spotlight, DASH_SORT_KEYS[settings.dash_sort], DASH_VIEW_KEYS[dash.view], json_quote(shown), json_quote(dash.selected), ui.dialog.open, len(thumb_queue), json_quote(files.last_trashed), json_string_array(settings.dash_hidden[:]))
+	for &p, i in projects {
+		fmt.sbprintf(b, `%s{{"root":%s,"name":%s,"files":%d,"newFilesDir":%s,"checkouts":[`, "," if i > 0 else "", json_quote(p.root), json_quote(p.name), len(p.files), json_quote(project_new_dir(&p)))
+		for c, k in p.checkouts do fmt.sbprintf(b, `%s{{"root":%s,"branch":%s}}`, "," if k > 0 else "", json_quote(c.root), json_quote(c.branch))
+		strings.write_string(b, "]}")
+	}
+	strings.write_string(b, `],"items":[`)
 	for it, i in items {
 		has_thumb := false
 		if st, err := os.stat(thumb_path(it.path), context.temp_allocator); err == nil do has_thumb = st.modification_time._nsec / 1e9 >= it.modified

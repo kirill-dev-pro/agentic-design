@@ -189,9 +189,11 @@ agent_busy :: proc() -> bool {
 
 AGENT_NEW_FILES :: "Documents/Agentic Design"
 
-// Where a design asked for on the dashboard is created (tests: AGENTIC_AGENT_DIR).
+// Where a design asked for on the dashboard is created (tests: AGENTIC_AGENT_DIR): with a
+// project open there, where the project keeps its designs.
 agent_new_files_dir :: proc() -> string {
 	if d := os.get_env("AGENTIC_AGENT_DIR", context.temp_allocator); d != "" do return d
+	if d := dash_project_dir(); d != "" do return d
 	home, _ := os.user_home_dir(context.temp_allocator)
 	return fmt.tprintf("%s/%s", home, AGENT_NEW_FILES)
 }

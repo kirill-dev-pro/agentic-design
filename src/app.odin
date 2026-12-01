@@ -397,9 +397,11 @@ open_document :: proc(path: string) -> bool {
 	return open_in_tab(path)
 }
 
-// Creates an empty .pen file next to the current one and opens it.
-new_document :: proc() {
-	dir := fs_dir(app.file_path) if app.file_path != "" else app.files_dir
+// Creates an empty .pen file and opens it: in `in_dir` (the dashboard's open project), or
+// next to the current one.
+new_document :: proc(in_dir := "") {
+	dir := in_dir
+	if dir == "" do dir = fs_dir(app.file_path) if app.file_path != "" else app.files_dir
 	for i in 1 ..< 1000 {
 		path := fmt.tprintf("%s/untitled-%d.pen", dir, i)
 		if fs_exists(path) do continue
