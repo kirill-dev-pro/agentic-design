@@ -28,7 +28,7 @@ DASH_VIEW_KEYS := [Dash_View]string{.All = "all", .Recents = "recents", .Project
 
 dash: struct {
 	view:        Dash_View,
-	project:     string, // Projects: the open project (its root), "" for the list
+	project:     string, // Projects: the open project (its key), "" for the list
 	project_scroll: f32, // the list's, kept while a project is open
 	menu_project: string, // the project the context menu is for
 	search:      string,
@@ -109,7 +109,7 @@ draw_dashboard :: proc(vg: ^nvg.Context) {
 	open: ^Project
 	if dash.view == .Projects {
 		projects = projects_list(files_list(false))
-		for &p in projects do if p.root == dash.project do open = &p
+		for &p in projects do if p.key == dash.project do open = &p
 		if open == nil do dash_show_project("") // its last file is gone, or hidden
 	}
 	rx := app.screen.x - M

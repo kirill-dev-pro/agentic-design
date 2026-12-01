@@ -2423,7 +2423,8 @@ programs of their own.
 - A linked worktree (its `.git` is a file that points into the repository's `worktrees/`)
   is a checkout of its repository's project, not a project. Its files show in that project,
   and when a project shows files of more than one checkout, each card names its branch. A
-  submodule is a project of its own, and so is every separate clone, even of one remote.
+  submodule is a project of its own, and so is every separate clone, even of one remote
+  (changed by #95: clones of one remote are one project).
 - The walk up ends below the home folder and the indexed folder, so a home folder kept in
   git does not make one project of every file. Files outside a repository are in no
   project; All files and Recents list them as before.
@@ -2440,3 +2441,36 @@ tests/dashboard/projects.py builds repositories, a worktree and a detached HEAD 
 fixture folder. Clones of one repository in agents' workspaces are separate projects with
 the same name, told apart by their folder, until hidden. A file's state in git (not
 committed, changed) is not shown.
+
+## 95. Clones of one remote are one project (updates #94)
+
+**Problem** (Kirill, 2026-12-01). With #94 every clone was a project. On this Mac agents
+work in their own clones, so `agentic-design` showed four times and `agentic-design-tests`
+three: 14 projects for 7 repositories.
+
+**Decision.**
+
+- A project's identity is its remote, not its folder: the url of `origin` (or of the first
+  remote) in the repository's config, brought to one spelling, `host/owner/name` in lower
+  case. `git@github.com:Owner/Name.git`, `ssh://git@github.com/owner/name` and
+  `https://user@github.com/owner/name.git` are one project. A remote that is a folder of
+  this Mac (a clone of a local repository) is that repository's project. A repository
+  without a remote is still its own folder, with its worktrees. A submodule joins the
+  project of its remote.
+- The project is named by the remote's last part, so clones kept in folders with other
+  names (`ad`) join under the repository's name.
+- One checkout stands for the project: a clone before a linked worktree, then the folder
+  with the fewest parts in its path (the user's own rather than a copy deep in an agent's
+  workspace), then by path. It does not change as files are edited. Its folder is shown on
+  the project's card and line, Reveal in Finder opens it, and New file (and the Dashboard's
+  agent) create there.
+- In a project with several checkouts each card names its branch, and its folder too when
+  another checkout is on the same branch, except for the checkout that stands for the
+  project.
+- Hide project hides every checkout. One clone is hidden from a card of its own (Hide this
+  folder).
+
+**Consequences.** Here 57 files in 7 projects; `agentic-design` has 16 files in 8
+checkouts. Two forks are two projects with one name. A project shows the same design once
+per checkout; there is no filter by checkout yet. The socket's `dashboard` method gives
+each project its `key` and takes a key or the folder of any checkout as `"project"`.

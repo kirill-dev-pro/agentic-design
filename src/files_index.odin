@@ -281,8 +281,9 @@ files_trash :: proc(path: string) -> (ok: bool, msg: string) {
 
 // {"action": "status" | "refresh" | "sort" | "view" | "select" | "remove" | "hide" |
 // "unhide" | "trash", "path", "sort": "modified" | "opened" | "name" | "created",
-// "view": "all" | "recents" | "projects" | "cloud", "project": a project's root (with the
-// projects view: the project to open, "" or left out for the list)}: the dashboard's list as
+// "view": "all" | "recents" | "projects" | "cloud", "project": a project's key or the folder
+// of one of its checkouts (with the projects view: the project to open, "" or left out for
+// the list)}: the dashboard's list as
 // shown, the projects, the last scan and the previews waiting. "trash" asks for the
 // confirmation, as the Delete key does.
 api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
@@ -308,7 +309,11 @@ api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
 			found = true
 		}
 		if !found do return "view: all, recents, projects or cloud"
-		if dash.view == .Projects do dash_show_project(string(params["project"].(json.String) or_else ""))
+		if dash.view == .Projects {
+			want := string(params["project"].(json.String) or_else "")
+			for p in projects_list(files_list(false)) do for c in p.checkouts do if c.root == want do want = p.key
+			dash_show_project(want)
+		}
 	case "select":
 		delete(dash.selected)
 		dash.selected = strings.clone(path)
@@ -326,15 +331,15 @@ api_dashboard :: proc(b: ^strings.Builder, params: json.Object) -> string {
 	projects := projects_list(files_list(false))
 	shown := ""
 	if dash.view == .Projects {
-		for p in projects do if p.root == dash.project {
+		for p in projects do if p.key == dash.project {
 			items = p.files[:]
-			shown = p.root
+			shown = p.key
 		}
 	}
 	fmt.sbprintf(b, `{{"scanning":%v,"scanMs":%d,"scanDirs":%d,"spotlight":%d,"sort":"%s","view":"%s","project":%s,"selected":%s,"dialog":%v,"previewsWaiting":%d,"lastTrashed":%s,"hidden":%s,"projects":[`, sync.atomic_load(&files.running), files.scan_ms, files.scan_dirs, files.spotlight, DASH_SORT_KEYS[settings.dash_sort], DASH_VIEW_KEYS[dash.view], json_quote(shown), json_quote(dash.selected), ui.dialog.open, len(thumb_queue), json_quote(files.last_trashed), json_string_array(settings.dash_hidden[:]))
 	for &p, i in projects {
-		fmt.sbprintf(b, `%s{{"root":%s,"name":%s,"files":%d,"newFilesDir":%s,"checkouts":[`, "," if i > 0 else "", json_quote(p.root), json_quote(p.name), len(p.files), json_quote(project_new_dir(&p)))
-		for c, k in p.checkouts do fmt.sbprintf(b, `%s{{"root":%s,"branch":%s}}`, "," if k > 0 else "", json_quote(c.root), json_quote(c.branch))
+		fmt.sbprintf(b, `%s{{"key":%s,"root":%s,"name":%s,"files":%d,"newFilesDir":%s,"checkouts":[`, "," if i > 0 else "", json_quote(p.key), json_quote(p.root), json_quote(p.name), len(p.files), json_quote(project_new_dir(&p)))
+		for c, k in p.checkouts do fmt.sbprintf(b, `%s{{"root":%s,"branch":%s,"linked":%v}}`, "," if k > 0 else "", json_quote(c.root), json_quote(c.branch), c.linked)
 		strings.write_string(b, "]}")
 	}
 	strings.write_string(b, `],"items":[`)
